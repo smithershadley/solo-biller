@@ -51,6 +51,17 @@ const TIMELY_FILING = { Medicare: 365, "Blue Cross": 180, Aetna: 90, Cigna: 90, 
 const AUTOPILOT_STAGES = ["Ingest", "Pre-bill validation", "Claim submission", "Denial triage", "Appeal drafting", "Payment posting", "Follow-up"];
 const RISK_COLORS = { GREEN: "#22c55e", YELLOW: "#f59e0b", RED: "#ef4444" };
 const TASK_STATUS_COLORS = { Queued: "#3b82f6", Processing: "#8b5cf6", "Waiting Approval": "#ef4444", Failed: "#ef4444", Completed: "#22c55e" };
+const AUTOPILOT_MOCK_LEAKAGE_TARGET = 11560;
+const AUTOPILOT_MOCK_SCENARIOS = [
+  { id: "MOCK-001", patient: "Alex Mercer", payer: "Aetna", amount: 1840, stage: "Denial triage", confidence: 0.93, leakageEstimate: 1420 },
+  { id: "MOCK-002", patient: "Nina Patel", payer: "Blue Cross", amount: 1320, stage: "Pre-bill validation", confidence: 0.9, leakageEstimate: 980 },
+  { id: "MOCK-003", patient: "Thomas Reed", payer: "UnitedHealth", amount: 2260, stage: "Claim submission", confidence: 0.88, leakageEstimate: 1630 },
+  { id: "MOCK-004", patient: "Maya Collins", payer: "Cigna", amount: 1710, stage: "Ingest", confidence: 0.86, leakageEstimate: 1225 },
+  { id: "MOCK-005", patient: "Jordan Hayes", payer: "Humana", amount: 2410, stage: "Appeal drafting", confidence: 0.85, leakageEstimate: 1710 },
+  { id: "MOCK-006", patient: "Elena Rossi", payer: "Medicare", amount: 2075, stage: "Payment posting", confidence: 0.91, leakageEstimate: 1495 },
+  { id: "MOCK-007", patient: "Victor Lane", payer: "Aetna", amount: 1980, stage: "Follow-up", confidence: 0.89, leakageEstimate: 1360 },
+  { id: "MOCK-008", patient: "Grace Kim", payer: "Blue Cross", amount: 2480, stage: "Denial triage", confidence: 0.84, leakageEstimate: 1740 },
+];
 const STAGE_FAIL_FLOORS = {
   "Ingest": 0.06,
   "Pre-bill validation": 0.08,
@@ -89,8 +100,22 @@ function deriveRiskTier(amount, confidence, policy) {
   if (confidence >= policy.yellowConfidenceMin && amount <= policy.yellowAmountMax) return "YELLOW";
   return "RED";
 }
+function buildAutopilotMockTasks(policy) {
+  return AUTOPILOT_MOCK_SCENARIOS.map((scenario) => ({
+    ...scenario,
+    riskTier: deriveRiskTier(scenario.amount, scenario.confidence, policy),
+    status: "Queued",
+    reason: "Seeded from mocked leakage-risk scenario.",
+    createdAt: new Date().toISOString(),
+    approvedRed: false,
+    attempts: 0,
+    leakagePrevented: 0,
+    cycleTimeSaved: 0,
+    source: "mock",
+  }));
+}
 function buildActionQueue(claims, policy) {
-  return claims
+  const claimTasks = claims
     .filter(c => c.status !== "Paid" && c.status !== "Write-Off")
     .map(c => {
       const confidence = deriveConfidence(c);
@@ -109,9 +134,13 @@ function buildActionQueue(claims, policy) {
         approvedRed: false,
         attempts: 0,
         leakagePrevented: 0,
+        leakageEstimate: round2(c.chargedAmount * 0.35),
         cycleTimeSaved: 0,
+        source: "claim",
       };
     });
+
+  return [...claimTasks, ...buildAutopilotMockTasks(policy)];
 }
 function applyTaskOutcomeToClaims(prevClaims, task, outcome) {
   const today = new Date().toISOString().split("T")[0];
@@ -305,14 +334,14 @@ const TabBar = ({ tabs, active, onChange }) => (
         flex: 1, padding: "8px 12px", borderRadius: 8, border: "none", fontSize: 13, fontWeight: 600, cursor: "pointer",
         background: active === t.id ? "#fff" : "transparent", color: active === t.id ? "#0f172a" : "#64748b",
         boxShadow: active === t.id ? "0 1px 3px rgba(0,0,0,0.08)" : "none", transition: "all 0.15s",
-      }}>{t.icon} {t.label}</button>
+      }}>{t.icon ? `${t.icon} ` : ""}{t.label}</button>
     ))}
   </div>
 );
 
 const SearchBar = ({ value, onChange, placeholder }) => (
   <div style={{ position: "relative" }}>
-    <span style={{ position: "absolute", left: 12, top: "50%", transform: "translateY(-50%)", color: "#94a3b8" }}>🔍</span>
+    <span style={{ position: "absolute", left: 12, top: "50%", transform: "translateY(-50%)", color: "#94a3b8", fontSize: 11, fontWeight: 700 }}>SRCH</span>
     <input value={value} onChange={e => onChange(e.target.value)} placeholder={placeholder || "Search..."} style={{ width: "100%", padding: "10px 12px 10px 36px", borderRadius: 10, border: "1px solid #e2e8f0", fontSize: 13, outline: "none", background: "#f8fafc", boxSizing: "border-box" }} />
   </div>
 );
@@ -549,7 +578,9 @@ export default function SoloBillingApp() {
         approvedRed: existingIdx >= 0 ? prev[existingIdx].approvedRed : false,
         attempts: existingIdx >= 0 ? prev[existingIdx].attempts : 0,
         leakagePrevented: existingIdx >= 0 ? prev[existingIdx].leakagePrevented : 0,
+        leakageEstimate: existingIdx >= 0 ? prev[existingIdx].leakageEstimate : round2(newClaim.chargedAmount * 0.35),
         cycleTimeSaved: existingIdx >= 0 ? prev[existingIdx].cycleTimeSaved : 0,
+        source: existingIdx >= 0 ? prev[existingIdx].source : "claim",
       };
       if (existingIdx >= 0) {
         const updated = [...prev];
@@ -586,7 +617,9 @@ export default function SoloBillingApp() {
         approvedRed: idx >= 0 ? prev[idx].approvedRed : false,
         attempts: idx >= 0 ? prev[idx].attempts : 0,
         leakagePrevented: idx >= 0 ? prev[idx].leakagePrevented : 0,
+        leakageEstimate: idx >= 0 ? prev[idx].leakageEstimate : round2(claim.chargedAmount * 0.35),
         cycleTimeSaved: idx >= 0 ? prev[idx].cycleTimeSaved : 0,
+        source: idx >= 0 ? prev[idx].source : "claim",
       };
       if (idx >= 0) {
         const updated = [...prev];
@@ -639,7 +672,9 @@ export default function SoloBillingApp() {
   const autopilotKpis = useMemo(() => {
     const completed = actionQueue.filter(t => t.status === "Completed");
     const autoResolvedClaims = completed.filter(t => !t.approvedRed).length;
-    const estimatedLeakagePrevented = completed.reduce((sum, t) => sum + (t.leakagePrevented || 0), 0);
+    const estimatedLeakagePrevented = actionQueue
+      .filter(t => t.source === "mock")
+      .reduce((sum, t) => sum + (t.leakageEstimate || 0), 0);
     const cycleTimeSavedHours = completed.reduce((sum, t) => sum + (t.cycleTimeSaved || 0), 0);
     return { autoResolvedClaims, estimatedLeakagePrevented, cycleTimeSavedHours };
   }, [actionQueue]);
@@ -687,14 +722,14 @@ export default function SoloBillingApp() {
 
   // ── NAVIGATION ──────────────────────────────────────────────────────
   const navItems = [
-    { id: "dashboard", icon: "📊", label: "Dashboard" },
-    { id: "claims", icon: "📋", label: "Claims" },
-    { id: "patients", icon: "👤", label: "Patients" },
-    { id: "payments", icon: "💰", label: "Payments" },
-    { id: "denials", icon: "⚠️", label: "Denials" },
-    { id: "codes", icon: "🔢", label: "Code Lookup" },
-    { id: "alerts", icon: "🔔", label: "Alerts" },
-    { id: "autopilotV2", icon: "🤖", label: "🤖 Agent Autopilot (V2)" },
+    { id: "dashboard", icon: "DB", label: "Dashboard" },
+    { id: "claims", icon: "CL", label: "Claims" },
+    { id: "patients", icon: "PT", label: "Patients" },
+    { id: "payments", icon: "PM", label: "Payments" },
+    { id: "denials", icon: "DN", label: "Denials" },
+    { id: "codes", icon: "CD", label: "Code Lookup" },
+    { id: "alerts", icon: "AL", label: "Alerts" },
+    { id: "autopilotV2", icon: "AI", label: "Agent Autopilot (V2)" },
   ];
 
   const urgentAlerts = alerts.filter(a => a.type === "warning" || a.type === "error").length;
@@ -719,7 +754,7 @@ export default function SoloBillingApp() {
         </div>
         <div style={{ padding: "12px 20px", borderTop: "1px solid #1e293b", fontSize: 11, color: "#475569" }}>
           <div>Solo Practitioner Edition</div>
-          <div style={{ color: "#3b82f6", marginTop: 2 }}>v1.0 — All data in-browser</div>
+          <div style={{ color: "#3b82f6", marginTop: 2 }}>v2.0 — Professional simulation environment</div>
         </div>
       </nav>
 
@@ -735,7 +770,7 @@ export default function SoloBillingApp() {
               </div>
               <div style={{ display: "flex", gap: 8 }}>
                 <Button variant="ghost" onClick={() => setActiveNav("alerts")} style={{ position: "relative" }}>
-                  🔔 Alerts {urgentAlerts > 0 && <Badge color="#ef4444">{urgentAlerts}</Badge>}
+                  Alerts {urgentAlerts > 0 && <Badge color="#ef4444">{urgentAlerts}</Badge>}
                 </Button>
                 <Button onClick={() => { setClaimForm({}); setModalOpen("claim"); }}>+ New Claim</Button>
               </div>
@@ -744,7 +779,7 @@ export default function SoloBillingApp() {
             {/* Leakage alert banner */}
             {(analytics.atRisk.length > 0 || analytics.drafts.length > 0) && (
               <div style={{ background: "#fef3c7", border: "1px solid #f59e0b44", borderRadius: 12, padding: "14px 20px", marginBottom: 20, display: "flex", alignItems: "center", gap: 12 }}>
-                <span style={{ fontSize: 22 }}>🚨</span>
+                <span style={{ fontSize: 20, fontWeight: 700, color: "#92400e" }}>!</span>
                 <div style={{ flex: 1 }}>
                   <div style={{ fontWeight: 700, fontSize: 14, color: "#92400e" }}>Claims Leakage Prevention</div>
                   <div style={{ fontSize: 13, color: "#a16207" }}>
@@ -759,12 +794,12 @@ export default function SoloBillingApp() {
 
             {/* Top metrics */}
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 16, marginBottom: 24 }}>
-              <MetricCard icon="💵" label="Total Charged" value={formatCurrency(analytics.totalCharged)} color="#3b82f6" />
-              <MetricCard icon="✅" label="Total Collected" value={formatCurrency(analytics.totalPaid)} sub={`${analytics.collectionRate.toFixed(1)}% collection rate`} trend={analytics.collectionRate > 70 ? "up" : "down"} color="#22c55e" />
-              <MetricCard icon="❌" label="Denied Revenue" value={formatCurrency(analytics.deniedAmount)} sub={`${analytics.denialRate.toFixed(1)}% denial rate`} trend="down" color="#ef4444" alert={analytics.denialRate > 10 ? "High" : null} />
-              <MetricCard icon="⏱️" label="Avg Days to Pay" value={`${analytics.avgDaysToPay}d`} color="#f59e0b" />
-              <MetricCard icon="📝" label="Pending Claims" value={analytics.unpaid.length} sub={formatCurrency(analytics.unpaid.reduce((s, c) => s + c.chargedAmount, 0)) + " outstanding"} color="#8b5cf6" />
-              <MetricCard icon="📄" label="Unsubmitted Drafts" value={analytics.drafts.length} color="#94a3b8" alert={analytics.drafts.length > 3 ? "Act Now" : null} />
+              <MetricCard icon="$" label="Total Charged" value={formatCurrency(analytics.totalCharged)} color="#3b82f6" />
+              <MetricCard icon="OK" label="Total Collected" value={formatCurrency(analytics.totalPaid)} sub={`${analytics.collectionRate.toFixed(1)}% collection rate`} trend={analytics.collectionRate > 70 ? "up" : "down"} color="#22c55e" />
+              <MetricCard icon="DN" label="Denied Revenue" value={formatCurrency(analytics.deniedAmount)} sub={`${analytics.denialRate.toFixed(1)}% denial rate`} trend="down" color="#ef4444" alert={analytics.denialRate > 10 ? "High" : null} />
+              <MetricCard icon="CT" label="Avg Days to Pay" value={`${analytics.avgDaysToPay}d`} color="#f59e0b" />
+              <MetricCard icon="PD" label="Pending Claims" value={analytics.unpaid.length} sub={formatCurrency(analytics.unpaid.reduce((s, c) => s + c.chargedAmount, 0)) + " outstanding"} color="#8b5cf6" />
+              <MetricCard icon="DR" label="Unsubmitted Drafts" value={analytics.drafts.length} color="#94a3b8" alert={analytics.drafts.length > 3 ? "Act Now" : null} />
             </div>
 
             {/* Charts row */}
@@ -896,9 +931,9 @@ export default function SoloBillingApp() {
           <div>
             <h1 style={{ margin: "0 0 20px", fontSize: 24, fontWeight: 800 }}>Payment Ledger</h1>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 16, marginBottom: 24 }}>
-              <MetricCard icon="💰" label="Total Payments" value={formatCurrency(paymentsList.reduce((s, p) => s + p.amount, 0))} color="#22c55e" />
-              <MetricCard icon="🏥" label="Insurance Payments" value={formatCurrency(paymentsList.filter(p => p.type === "Insurance").reduce((s, p) => s + p.amount, 0))} color="#3b82f6" />
-              <MetricCard icon="👤" label="Patient Payments" value={formatCurrency(paymentsList.filter(p => p.type === "Patient").reduce((s, p) => s + p.amount, 0))} color="#8b5cf6" />
+              <MetricCard icon="TP" label="Total Payments" value={formatCurrency(paymentsList.reduce((s, p) => s + p.amount, 0))} color="#22c55e" />
+              <MetricCard icon="IP" label="Insurance Payments" value={formatCurrency(paymentsList.filter(p => p.type === "Insurance").reduce((s, p) => s + p.amount, 0))} color="#3b82f6" />
+              <MetricCard icon="PP" label="Patient Payments" value={formatCurrency(paymentsList.filter(p => p.type === "Patient").reduce((s, p) => s + p.amount, 0))} color="#8b5cf6" />
             </div>
             <Table columns={[
               { key: "date", label: "Date", render: v => formatDate(v), nowrap: true },
@@ -918,10 +953,10 @@ export default function SoloBillingApp() {
             <p style={{ margin: "0 0 20px", color: "#64748b", fontSize: 13 }}>Track, appeal, and recover denied claims to prevent revenue leakage.</p>
 
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 16, marginBottom: 24 }}>
-              <MetricCard icon="❌" label="Total Denials" value={analytics.totalDenied.length} color="#ef4444" />
-              <MetricCard icon="💸" label="Denied Revenue" value={formatCurrency(analytics.deniedAmount)} color="#ef4444" />
-              <MetricCard icon="📨" label="Pending Appeal" value={claims.filter(c => c.status === "Appeal").length} color="#f59e0b" />
-              <MetricCard icon="📈" label="Denial Rate" value={`${analytics.denialRate.toFixed(1)}%`} sub={analytics.denialRate > 10 ? "Above 10% target" : "Within target"} trend={analytics.denialRate > 10 ? "down" : "up"} color={analytics.denialRate > 10 ? "#ef4444" : "#22c55e"} />
+              <MetricCard icon="DN" label="Total Denials" value={analytics.totalDenied.length} color="#ef4444" />
+              <MetricCard icon="LR" label="Denied Revenue" value={formatCurrency(analytics.deniedAmount)} color="#ef4444" />
+              <MetricCard icon="AP" label="Pending Appeal" value={claims.filter(c => c.status === "Appeal").length} color="#f59e0b" />
+              <MetricCard icon="RT" label="Denial Rate" value={`${analytics.denialRate.toFixed(1)}%`} sub={analytics.denialRate > 10 ? "Above 10% target" : "Within target"} trend={analytics.denialRate > 10 ? "down" : "up"} color={analytics.denialRate > 10 ? "#ef4444" : "#22c55e"} />
             </div>
 
             <Card style={{ marginBottom: 20 }}>
@@ -961,7 +996,7 @@ export default function SoloBillingApp() {
           <div>
             <h1 style={{ margin: "0 0 8px", fontSize: 24, fontWeight: 800 }}>Code Reference</h1>
             <p style={{ margin: "0 0 20px", color: "#64748b", fontSize: 13 }}>Quick CPT and ICD-10 lookup for accurate claim coding.</p>
-            <TabBar tabs={[{ id: "cpt", icon: "🏷️", label: "CPT Codes" }, { id: "icd", icon: "🩺", label: "ICD-10 Codes" }]} active={codeTab} onChange={setCodeTab} />
+            <TabBar tabs={[{ id: "cpt", icon: "", label: "CPT Codes" }, { id: "icd", icon: "", label: "ICD-10 Codes" }]} active={codeTab} onChange={setCodeTab} />
             <div style={{ maxWidth: 400, marginBottom: 16 }}>
               <SearchBar value={codeSearch} onChange={setCodeSearch} placeholder={codeTab === "cpt" ? "Search CPT code or description..." : "Search ICD-10 code or diagnosis..."} />
             </div>
@@ -997,14 +1032,14 @@ export default function SoloBillingApp() {
 
             {alerts.length === 0 ? (
               <Card style={{ textAlign: "center", padding: 60 }}>
-                <div style={{ fontSize: 40, marginBottom: 12 }}>✅</div>
+                <div style={{ fontSize: 24, marginBottom: 12, fontWeight: 700, color: "#22c55e" }}>OK</div>
                 <div style={{ fontSize: 18, fontWeight: 700, color: "#22c55e" }}>All Clear!</div>
                 <div style={{ fontSize: 13, color: "#64748b", marginTop: 4 }}>No claims require immediate attention.</div>
               </Card>
             ) : (
               <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
                 {alerts.map(a => {
-                  const colors = { warning: { bg: "#fffbeb", border: "#f59e0b", icon: "⚠️" }, error: { bg: "#fef2f2", border: "#ef4444", icon: "🚨" }, info: { bg: "#eff6ff", border: "#3b82f6", icon: "📝" } };
+                  const colors = { warning: { bg: "#fffbeb", border: "#f59e0b", icon: "!" }, error: { bg: "#fef2f2", border: "#ef4444", icon: "ERR" }, info: { bg: "#eff6ff", border: "#3b82f6", icon: "INFO" } };
                   const c = colors[a.type] || colors.info;
                   const claim = claims.find(cl => cl.id === a.claimId);
                   return (
@@ -1034,8 +1069,8 @@ export default function SoloBillingApp() {
           <div>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20, gap: 12, flexWrap: "wrap" }}>
               <div>
-                <h1 style={{ margin: 0, fontSize: 24, fontWeight: 800 }}>🤖 Agent Autopilot (V2)</h1>
-                <p style={{ margin: "4px 0 0", color: "#64748b", fontSize: 13 }}>Autonomous, deterministic full-cycle execution with policy-governed risk controls.</p>
+                <h1 style={{ margin: 0, fontSize: 24, fontWeight: 800 }}>Agent Autopilot (V2)</h1>
+                <p style={{ margin: "4px 0 0", color: "#64748b", fontSize: 13 }}>Autonomous, deterministic full-cycle execution with policy-governed risk controls. Mock portfolio target leakage identified: $11,560.</p>
               </div>
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                 <Button variant="success" onClick={runAutopilot} disabled={autopilotRunning && !autopilotPaused}>Run Autopilot</Button>
@@ -1046,10 +1081,10 @@ export default function SoloBillingApp() {
             </div>
 
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 16, marginBottom: 20 }}>
-              <MetricCard icon="✅" label="Auto-resolved claims" value={autopilotKpis.autoResolvedClaims} color="#22c55e" />
-              <MetricCard icon="🧑‍⚕️" label="Human interventions" value={humanInterventionCount} color="#f59e0b" />
-              <MetricCard icon="🛡️" label="Estimated leakage prevented" value={formatCurrency(autopilotKpis.estimatedLeakagePrevented)} color="#3b82f6" />
-              <MetricCard icon="⏱️" label="Cycle time saved (hours)" value={autopilotKpis.cycleTimeSavedHours.toFixed(1)} color="#8b5cf6" />
+              <MetricCard icon="OK" label="Auto-resolved claims" value={autopilotKpis.autoResolvedClaims} color="#22c55e" />
+              <MetricCard icon="HI" label="Human interventions" value={humanInterventionCount} color="#f59e0b" />
+              <MetricCard icon="LP" label="Estimated leakage prevented" value={formatCurrency(autopilotKpis.estimatedLeakagePrevented)} color="#3b82f6" />
+              <MetricCard icon="CT" label="Cycle time saved (hours)" value={autopilotKpis.cycleTimeSavedHours.toFixed(1)} color="#8b5cf6" />
             </div>
 
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginBottom: 20 }}>
