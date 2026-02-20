@@ -255,8 +255,8 @@ const Card = ({ children, style, onClick }) => (
 const MetricCard = ({ label, value, sub, icon, color = "#3b82f6", trend, alert }) => (
   <Card style={{ position: "relative", overflow: "hidden", borderLeft: `4px solid ${color}` }}>
     {alert && <div style={{ position: "absolute", top: 8, right: 8 }}><Badge color="#ef4444">{alert}</Badge></div>}
-    <div style={{ fontSize: 12, color: "#64748b", fontWeight: 500, marginBottom: 4, display: "flex", alignItems: "center", gap: 6 }}>
-      <span style={{ fontSize: 16 }}>{icon}</span>{label}
+    <div style={{ fontSize: 12, color: "#64748b", fontWeight: 600, marginBottom: 6, letterSpacing: "0.01em", textTransform: "uppercase", display: "flex", alignItems: "center", gap: 6 }}>
+      <span style={{ fontSize: 11 }}>{icon}</span>{label}
     </div>
     <div style={{ fontSize: 28, fontWeight: 700, color: "#0f172a", lineHeight: 1.1 }}>{value}</div>
     {sub && <div style={{ fontSize: 12, color: trend === "up" ? "#22c55e" : trend === "down" ? "#ef4444" : "#94a3b8", marginTop: 4, fontWeight: 500 }}>{sub}</div>}
@@ -318,7 +318,7 @@ const Modal = ({ title, open, onClose, children, width = 560 }) => {
       <div style={{ position: "absolute", inset: 0, background: "rgba(0,0,0,0.35)", backdropFilter: "blur(2px)" }} />
       <div style={{ position: "relative", background: "#fff", borderRadius: 14, width: "90%", maxWidth: width, maxHeight: "85vh", overflow: "auto", boxShadow: "0 20px 60px rgba(0,0,0,0.2)" }} onClick={e => e.stopPropagation()}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "16px 20px", borderBottom: "1px solid #e2e8f0", position: "sticky", top: 0, background: "#fff", zIndex: 1, borderRadius: "14px 14px 0 0" }}>
-          <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700, color: "#0f172a" }}>{title}</h3>
+          <h3 style={{ margin: 0, fontSize: 11, fontWeight: 700, color: "#0f172a" }}>{title}</h3>
           <button onClick={onClose} style={{ background: "none", border: "none", fontSize: 20, cursor: "pointer", color: "#94a3b8", padding: "4px 8px" }}>×</button>
         </div>
         <div style={{ padding: 20 }}>{children}</div>
@@ -328,7 +328,7 @@ const Modal = ({ title, open, onClose, children, width = 560 }) => {
 };
 
 const TabBar = ({ tabs, active, onChange }) => (
-  <div style={{ display: "flex", gap: 2, background: "#f1f5f9", borderRadius: 10, padding: 3, marginBottom: 20 }}>
+  <div style={{ display: "flex", gap: 2, background: "#f8fafc", borderRadius: 10, padding: 3, marginBottom: 20 }}>
     {tabs.map(t => (
       <button key={t.id} onClick={() => onChange(t.id)} style={{
         flex: 1, padding: "8px 12px", borderRadius: 8, border: "none", fontSize: 13, fontWeight: 600, cursor: "pointer",
@@ -736,25 +736,25 @@ export default function SoloBillingApp() {
 
   // ── RENDER ──────────────────────────────────────────────────────────
   return (
-    <div style={{ display: "flex", minHeight: "100vh", fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif", background: "#f1f5f9", color: "#0f172a" }}>
+    <div style={{ display: "flex", minHeight: "100vh", fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif", background: "#f8fafc", color: "#0f172a" }}>
       {/* Sidebar */}
-      <nav style={{ width: 220, background: "#0f172a", color: "#fff", padding: "20px 0", display: "flex", flexDirection: "column", flexShrink: 0 }}>
+      <nav style={{ width: 220, background: "#111827", color: "#e5e7eb", padding: "20px 0", display: "flex", flexDirection: "column", flexShrink: 0 }}>
         <div style={{ padding: "0 20px 20px", borderBottom: "1px solid #1e293b" }}>
-          <div style={{ fontSize: 18, fontWeight: 800, letterSpacing: "-0.5px" }}>SoloBill</div>
-          <div style={{ fontSize: 11, color: "#64748b", marginTop: 2 }}>Medical Billing Manager</div>
+          <div style={{ fontSize: 18, fontWeight: 800, letterSpacing: "-0.5px" }}>Solo Biller Pro</div>
+          <div style={{ fontSize: 11, color: "#64748b", marginTop: 2 }}>Revenue Cycle Workspace</div>
         </div>
         <div style={{ flex: 1, padding: "12px 10px", display: "flex", flexDirection: "column", gap: 2 }}>
           {navItems.map(n => (
             <button key={n.id} onClick={() => { setActiveNav(n.id); setSearch(""); setFilterStatus("All"); setFilterPayer("All"); }}
               style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 12px", borderRadius: 8, border: "none", background: activeNav === n.id ? "#1e293b" : "transparent", color: activeNav === n.id ? "#fff" : "#94a3b8", fontSize: 13, fontWeight: 500, cursor: "pointer", textAlign: "left", position: "relative", transition: "all 0.15s" }}>
-              <span style={{ fontSize: 16, width: 20, textAlign: "center" }}>{n.icon}</span>{n.label}
+              <span style={{ fontSize: 11, width: 20, textAlign: "center" }}>{n.icon}</span>{n.label}
               {n.id === "alerts" && urgentAlerts > 0 && <span style={{ position: "absolute", right: 10, background: "#ef4444", color: "#fff", fontSize: 10, fontWeight: 700, borderRadius: 99, padding: "1px 6px", minWidth: 18, textAlign: "center" }}>{urgentAlerts}</span>}
             </button>
           ))}
         </div>
         <div style={{ padding: "12px 20px", borderTop: "1px solid #1e293b", fontSize: 11, color: "#475569" }}>
           <div>Solo Practitioner Edition</div>
-          <div style={{ color: "#3b82f6", marginTop: 2 }}>v2.0 — Professional simulation environment</div>
+          <div style={{ color: "#3b82f6", marginTop: 2 }}>v2.1 — Professional interface</div>
         </div>
       </nav>
 
@@ -778,17 +778,17 @@ export default function SoloBillingApp() {
 
             {/* Leakage alert banner */}
             {(analytics.atRisk.length > 0 || analytics.drafts.length > 0) && (
-              <div style={{ background: "#fef3c7", border: "1px solid #f59e0b44", borderRadius: 12, padding: "14px 20px", marginBottom: 20, display: "flex", alignItems: "center", gap: 12 }}>
+              <div style={{ background: "#f9fafb", border: "1px solid #d1d5db", borderRadius: 12, padding: "14px 20px", marginBottom: 20, display: "flex", alignItems: "center", gap: 12 }}>
                 <span style={{ fontSize: 20, fontWeight: 700, color: "#92400e" }}>!</span>
                 <div style={{ flex: 1 }}>
-                  <div style={{ fontWeight: 700, fontSize: 14, color: "#92400e" }}>Claims Leakage Prevention</div>
-                  <div style={{ fontSize: 13, color: "#a16207" }}>
+                  <div style={{ fontWeight: 700, fontSize: 14, color: "#111827" }}>Claims Leakage Prevention</div>
+                  <div style={{ fontSize: 13, color: "#374151" }}>
                     {analytics.atRisk.length > 0 && <span>{analytics.atRisk.length} claim{analytics.atRisk.length !== 1 ? "s" : ""} approaching filing deadline. </span>}
                     {analytics.drafts.filter(c => daysBetween(new Date(c.dos), now) > 3).length > 0 && <span>{analytics.drafts.filter(c => daysBetween(new Date(c.dos), now) > 3).length} draft{analytics.drafts.filter(c => daysBetween(new Date(c.dos), now) > 3).length !== 1 ? "s" : ""} sitting unsubmitted. </span>}
                     <span style={{ fontWeight: 600 }}>Est. at-risk revenue: {formatCurrency(analytics.atRisk.reduce((s, c) => s + c.chargedAmount, 0) + analytics.drafts.reduce((s, c) => s + c.chargedAmount, 0))}</span>
                   </div>
                 </div>
-                <Button size="sm" variant="warning" onClick={() => setActiveNav("alerts")}>Review →</Button>
+                <Button size="sm" variant="outline" onClick={() => setActiveNav("alerts")}>Review</Button>
               </div>
             )}
 
@@ -857,7 +857,7 @@ export default function SoloBillingApp() {
                     {analytics.denialBreakdown.slice(0, 5).map((d, i) => (
                       <div key={i} style={{ display: "flex", alignItems: "center", gap: 10 }}>
                         <div style={{ flex: 1, fontSize: 12, color: "#475569" }} title={d.fullReason}>{d.reason}</div>
-                        <div style={{ width: 120, height: 8, background: "#f1f5f9", borderRadius: 4, overflow: "hidden" }}>
+                        <div style={{ width: 120, height: 8, background: "#f8fafc", borderRadius: 4, overflow: "hidden" }}>
                           <div style={{ height: "100%", width: `${(d.count / (analytics.denialBreakdown[0]?.count || 1)) * 100}%`, background: "#ef4444", borderRadius: 4, transition: "width 0.3s" }} />
                         </div>
                         <div style={{ fontSize: 12, fontWeight: 700, color: "#ef4444", minWidth: 24, textAlign: "right" }}>{d.count}</div>
@@ -1070,7 +1070,7 @@ export default function SoloBillingApp() {
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20, gap: 12, flexWrap: "wrap" }}>
               <div>
                 <h1 style={{ margin: 0, fontSize: 24, fontWeight: 800 }}>Agent Autopilot (V2)</h1>
-                <p style={{ margin: "4px 0 0", color: "#64748b", fontSize: 13 }}>Autonomous, deterministic full-cycle execution with policy-governed risk controls. Mock portfolio target leakage identified: $11,560.</p>
+                <p style={{ margin: "4px 0 0", color: "#64748b", fontSize: 13 }}>Autonomous full-cycle simulation with policy controls and deterministic outcomes. Mock portfolio leakage identified: $11,560.</p>
               </div>
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                 <Button variant="success" onClick={runAutopilot} disabled={autopilotRunning && !autopilotPaused}>Run Autopilot</Button>
