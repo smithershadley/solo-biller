@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { LineChart, Line, BarChart, Bar, PieChart, Pie, Cell, XAxis, YAxis, Tooltip, ResponsiveContainer, Legend, Area, AreaChart } from "recharts";
 
 // ─── CONSTANTS & SEED DATA ───────────────────────────────────────────────
@@ -48,12 +48,112 @@ const ICD10_CODES = [
 ];
 
 const TIMELY_FILING = { Medicare: 365, "Blue Cross": 180, Aetna: 90, Cigna: 90, UnitedHealth: 90, Humana: 365, "Self-Pay": 9999 };
+const AUTOPILOT_STAGES = ["Ingest", "Pre-bill validation", "Claim submission", "Denial triage", "Appeal drafting", "Payment posting", "Follow-up"];
+const RISK_COLORS = { GREEN: "#22c55e", YELLOW: "#f59e0b", RED: "#ef4444" };
+const TASK_STATUS_COLORS = { Queued: "#3b82f6", Processing: "#8b5cf6", "Waiting Approval": "#ef4444", Failed: "#ef4444", Completed: "#22c55e" };
+const STAGE_FAIL_FLOORS = {
+  "Ingest": 0.06,
+  "Pre-bill validation": 0.08,
+  "Claim submission": 0.1,
+  "Denial triage": 0.16,
+  "Appeal drafting": 0.18,
+  "Payment posting": 0.12,
+  "Follow-up": 0.05,
+};
 
 function generateId() { return Math.random().toString(36).substring(2, 10); }
 function daysBetween(d1, d2) { return Math.floor((d2 - d1) / 86400000); }
 function formatCurrency(n) { return "$" + Number(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
 function formatDate(d) { if (!d) return "—"; const dt = new Date(d); return dt.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }); }
 function randomDate(start, end) { return new Date(start.getTime() + Math.random() * (end.getTime() - start.getTime())); }
+function clamp(n, min, max) { return Math.max(min, Math.min(max, n)); }
+function round2(n) { return Math.round(n * 100) / 100; }
+function deterministicScore(input) {
+  let hash = 0;
+  for (let i = 0; i < input.length; i++) hash = (hash * 31 + input.charCodeAt(i)) % 1000003;
+  return (hash % 1000) / 1000;
+}
+function deriveQueueStage(claimStatus) {
+  if (claimStatus === "Denied") return "Denial triage";
+  if (claimStatus === "Appeal") return "Appeal drafting";
+  if (claimStatus === "Submitted" || claimStatus === "Accepted") return "Claim submission";
+  return "Ingest";
+}
+function deriveConfidence(claim) {
+  const base = 0.62 + deterministicScore(`${claim.id}:${claim.payer}:${claim.cptCode}`) * 0.34;
+  const denialPenalty = claim.status === "Denied" || claim.status === "Appeal" ? 0.08 : 0;
+  return round2(clamp(base - denialPenalty, 0.51, 0.98));
+}
+function deriveRiskTier(amount, confidence, policy) {
+  if (confidence >= policy.greenConfidenceMin && amount <= policy.greenAmountMax) return "GREEN";
+  if (confidence >= policy.yellowConfidenceMin && amount <= policy.yellowAmountMax) return "YELLOW";
+  return "RED";
+}
+function buildActionQueue(claims, policy) {
+  return claims
+    .filter(c => c.status !== "Paid" && c.status !== "Write-Off")
+    .map(c => {
+      const confidence = deriveConfidence(c);
+      const stage = deriveQueueStage(c.status);
+      return {
+        id: c.id,
+        patient: c.patientName,
+        payer: c.payer,
+        amount: c.chargedAmount,
+        stage,
+        confidence,
+        riskTier: deriveRiskTier(c.chargedAmount, confidence, policy),
+        status: "Queued",
+        reason: `Seeded from claim status: ${c.status}`,
+        createdAt: c.createdAt || new Date().toISOString(),
+        approvedRed: false,
+        attempts: 0,
+        leakagePrevented: 0,
+        cycleTimeSaved: 0,
+      };
+    });
+}
+function applyTaskOutcomeToClaims(prevClaims, task, outcome) {
+  const today = new Date().toISOString().split("T")[0];
+  return prevClaims.map(c => {
+    if (c.id !== task.id || !outcome.success) return c;
+    if (task.stage === "Claim submission") return { ...c, status: "Submitted", submittedDate: c.submittedDate || today };
+    if (task.stage === "Denial triage") return { ...c, status: "Appeal", denialReason: c.denialReason || "AI triage triggered appeal workflow" };
+    if (task.stage === "Appeal drafting") return { ...c, status: "Appeal" };
+    if (task.stage === "Payment posting") {
+      const paidRatio = 0.72 + deterministicScore(`${task.id}:paid`) * 0.2;
+      return { ...c, status: "Paid", paidAmount: round2(c.chargedAmount * paidRatio), paidDate: today };
+    }
+    return c;
+  });
+}
+function simulateStage(task) {
+  const score = deterministicScore(`${task.id}:${task.stage}:${task.payer}:${task.attempts}`);
+  const failureFloor = STAGE_FAIL_FLOORS[task.stage] ?? 0.1;
+  const success = score >= failureFloor;
+  const stageIndex = AUTOPILOT_STAGES.indexOf(task.stage);
+  const nextStage = stageIndex >= 0 && stageIndex < AUTOPILOT_STAGES.length - 1 ? AUTOPILOT_STAGES[stageIndex + 1] : null;
+  if (!success) {
+    return {
+      success: false,
+      nextStage: task.stage,
+      rationale: `Deterministic simulator flagged exception in ${task.stage}. Score ${score.toFixed(2)} below floor ${failureFloor.toFixed(2)}.`,
+      leakagePreventedDelta: 0,
+      cycleTimeSavedDelta: 0,
+    };
+  }
+  const leakagePreventedDelta = round2(task.amount * (0.01 + stageIndex * 0.0075));
+  const cycleTimeSavedDelta = round2(0.45 + stageIndex * 0.22);
+  return {
+    success: true,
+    nextStage,
+    rationale: nextStage
+      ? `${task.stage} completed with deterministic score ${score.toFixed(2)}; moving to ${nextStage}.`
+      : `Completed ${task.stage}; full cycle finished with deterministic score ${score.toFixed(2)}.`,
+    leakagePreventedDelta,
+    cycleTimeSavedDelta,
+  };
+}
 
 function generateSeedData() {
   const patients = [
@@ -220,9 +320,20 @@ const SearchBar = ({ value, onChange, placeholder }) => (
 // ─── MAIN APPLICATION ────────────────────────────────────────────────────
 export default function SoloBillingApp() {
   const [seed] = useState(() => generateSeedData());
+  const [policy, setPolicy] = useState({
+    greenAmountMax: 250,
+    greenConfidenceMin: 0.9,
+    yellowAmountMax: 900,
+    yellowConfidenceMin: 0.72,
+  });
   const [patients, setPatients] = useState(seed.patients);
   const [claims, setClaims] = useState(seed.claims);
   const [paymentsList, setPayments] = useState(seed.payments);
+  const [actionQueue, setActionQueue] = useState(() => buildActionQueue(seed.claims, policy));
+  const [autopilotRunning, setAutopilotRunning] = useState(false);
+  const [autopilotPaused, setAutopilotPaused] = useState(false);
+  const [auditLog, setAuditLog] = useState([]);
+  const [humanInterventionCount, setHumanInterventionCount] = useState(0);
   const [activeNav, setActiveNav] = useState("dashboard");
   const [search, setSearch] = useState("");
   const [modalOpen, setModalOpen] = useState(null);
@@ -236,6 +347,83 @@ export default function SoloBillingApp() {
   const [alerts, setAlerts] = useState([]);
 
   const now = new Date();
+  const queueRef = useRef(actionQueue);
+
+  useEffect(() => {
+    queueRef.current = actionQueue;
+  }, [actionQueue]);
+
+  const addAuditEntry = useCallback((task, decision, rationale) => {
+    setAuditLog(prev => [
+      {
+        id: generateId(),
+        timestamp: new Date().toISOString(),
+        taskId: task.id,
+        patient: task.patient,
+        stage: task.stage,
+        decision,
+        rationale,
+      },
+      ...prev,
+    ].slice(0, 300));
+  }, []);
+
+  const processNextAutopilotTask = useCallback(() => {
+    const currentQueue = queueRef.current;
+    const nextIndex = currentQueue.findIndex(t => t.status === "Queued");
+    if (nextIndex < 0) {
+      setAutopilotRunning(false);
+      return;
+    }
+
+    const task = currentQueue[nextIndex];
+    const computedRisk = deriveRiskTier(task.amount, task.confidence, policy);
+    let updatedTask = { ...task, status: "Processing", riskTier: computedRisk, attempts: (task.attempts || 0) + 1 };
+    const updatedQueue = [...currentQueue];
+
+    if (computedRisk === "RED" && !task.approvedRed) {
+      updatedTask = { ...updatedTask, status: "Waiting Approval", reason: "Policy engine blocked auto-execution for RED risk task." };
+      updatedQueue[nextIndex] = updatedTask;
+      setActionQueue(updatedQueue);
+      addAuditEntry(updatedTask, "Blocked: RED", `Amount ${formatCurrency(task.amount)} and confidence ${task.confidence.toFixed(2)} exceed policy thresholds.`);
+      setHumanInterventionCount(prev => prev + 1);
+      return;
+    }
+
+    if (computedRisk === "YELLOW") {
+      addAuditEntry(updatedTask, "Notify: YELLOW", `Notified operator, continuing autonomously (${task.confidence.toFixed(2)} confidence).`);
+    }
+
+    const outcome = simulateStage(updatedTask);
+    if (outcome.success) {
+      updatedTask = {
+        ...updatedTask,
+        stage: outcome.nextStage || updatedTask.stage,
+        status: outcome.nextStage ? "Queued" : "Completed",
+        reason: outcome.rationale,
+        leakagePrevented: round2((task.leakagePrevented || 0) + outcome.leakagePreventedDelta),
+        cycleTimeSaved: round2((task.cycleTimeSaved || 0) + outcome.cycleTimeSavedDelta),
+      };
+      setClaims(prev => applyTaskOutcomeToClaims(prev, task, outcome));
+      addAuditEntry(updatedTask, outcome.nextStage ? "Stage Completed" : "Cycle Completed", outcome.rationale);
+    } else {
+      updatedTask = { ...updatedTask, status: "Failed", reason: outcome.rationale };
+      addAuditEntry(updatedTask, "Failed", outcome.rationale);
+    }
+
+    updatedQueue[nextIndex] = updatedTask;
+    setActionQueue(updatedQueue);
+  }, [addAuditEntry, policy]);
+
+  useEffect(() => {
+    if (!autopilotRunning || autopilotPaused) return;
+    const timer = setInterval(() => processNextAutopilotTask(), 900);
+    return () => clearInterval(timer);
+  }, [autopilotPaused, autopilotRunning, processNextAutopilotTask]);
+
+  useEffect(() => {
+    setActionQueue(prev => prev.map(task => ({ ...task, riskTier: deriveRiskTier(task.amount, task.confidence, policy) })));
+  }, [policy]);
 
   // ── COMPUTED ANALYTICS ──────────────────────────────────────────────
   const analytics = useMemo(() => {
@@ -341,13 +529,73 @@ export default function SoloBillingApp() {
       if (idx >= 0) { const updated = [...prev]; updated[idx] = { ...updated[idx], ...newClaim }; return updated; }
       return [...prev, newClaim];
     });
+    setActionQueue(prev => {
+      const nextRisk = deriveRiskTier(newClaim.chargedAmount, deriveConfidence(newClaim), policy);
+      const existingIdx = prev.findIndex(t => t.id === newClaim.id);
+      if (newClaim.status === "Paid" || newClaim.status === "Write-Off") {
+        return existingIdx >= 0 ? prev.filter(t => t.id !== newClaim.id) : prev;
+      }
+      const queueTask = {
+        id: newClaim.id,
+        patient: newClaim.patientName,
+        payer: newClaim.payer,
+        amount: newClaim.chargedAmount,
+        stage: deriveQueueStage(newClaim.status),
+        confidence: deriveConfidence(newClaim),
+        riskTier: nextRisk,
+        status: existingIdx >= 0 ? prev[existingIdx].status : "Queued",
+        reason: existingIdx >= 0 ? prev[existingIdx].reason : `Seeded from claim status: ${newClaim.status}`,
+        createdAt: newClaim.createdAt || new Date().toISOString(),
+        approvedRed: existingIdx >= 0 ? prev[existingIdx].approvedRed : false,
+        attempts: existingIdx >= 0 ? prev[existingIdx].attempts : 0,
+        leakagePrevented: existingIdx >= 0 ? prev[existingIdx].leakagePrevented : 0,
+        cycleTimeSaved: existingIdx >= 0 ? prev[existingIdx].cycleTimeSaved : 0,
+      };
+      if (existingIdx >= 0) {
+        const updated = [...prev];
+        updated[existingIdx] = queueTask;
+        return updated;
+      }
+      return [...prev, queueTask];
+    });
     setModalOpen(null);
     setClaimForm({});
-  }, [claimForm, patients]);
+  }, [claimForm, patients, policy]);
 
   const updateClaimStatus = useCallback((claimId, newStatus, extra = {}) => {
     setClaims(prev => prev.map(c => c.id === claimId ? { ...c, status: newStatus, ...extra } : c));
-  }, []);
+    setActionQueue(prev => {
+      const idx = prev.findIndex(t => t.id === claimId);
+      if (newStatus === "Paid" || newStatus === "Write-Off") {
+        return idx >= 0 ? prev.filter(t => t.id !== claimId) : prev;
+      }
+      const claim = claims.find(c => c.id === claimId);
+      if (!claim) return prev;
+      const confidence = deriveConfidence({ ...claim, status: newStatus });
+      const nextTask = {
+        id: claim.id,
+        patient: claim.patientName,
+        payer: claim.payer,
+        amount: claim.chargedAmount,
+        stage: deriveQueueStage(newStatus),
+        confidence,
+        riskTier: deriveRiskTier(claim.chargedAmount, confidence, policy),
+        status: idx >= 0 ? prev[idx].status : "Queued",
+        reason: `Synced from claim status: ${newStatus}`,
+        createdAt: claim.createdAt || new Date().toISOString(),
+        approvedRed: idx >= 0 ? prev[idx].approvedRed : false,
+        attempts: idx >= 0 ? prev[idx].attempts : 0,
+        leakagePrevented: idx >= 0 ? prev[idx].leakagePrevented : 0,
+        cycleTimeSaved: idx >= 0 ? prev[idx].cycleTimeSaved : 0,
+      };
+      if (idx >= 0) {
+        const updated = [...prev];
+        updated[idx] = nextTask;
+        return updated;
+      }
+      return [...prev, nextTask];
+    });
+  }, [claims, policy]);
 
   const savePatient = useCallback(() => {
     if (!patientForm.firstName || !patientForm.lastName) return;
@@ -388,6 +636,52 @@ export default function SoloBillingApp() {
     return patients.filter(p => `${p.firstName} ${p.lastName}`.toLowerCase().includes(s) || p.insurance.toLowerCase().includes(s) || p.phone.includes(s));
   }, [patients, search]);
 
+  const autopilotKpis = useMemo(() => {
+    const completed = actionQueue.filter(t => t.status === "Completed");
+    const autoResolvedClaims = completed.filter(t => !t.approvedRed).length;
+    const estimatedLeakagePrevented = completed.reduce((sum, t) => sum + (t.leakagePrevented || 0), 0);
+    const cycleTimeSavedHours = completed.reduce((sum, t) => sum + (t.cycleTimeSaved || 0), 0);
+    return { autoResolvedClaims, estimatedLeakagePrevented, cycleTimeSavedHours };
+  }, [actionQueue]);
+
+  const runAutopilot = useCallback(() => {
+    if (queueRef.current.length === 0) {
+      const seededQueue = buildActionQueue(claims, policy);
+      setActionQueue(seededQueue);
+      addAuditEntry({ id: "QUEUE", patient: "System", stage: "Ingest" }, "Queue Seeded", `Built ${seededQueue.length} tasks from open claims.`);
+    }
+    setAutopilotPaused(false);
+    setAutopilotRunning(true);
+  }, [addAuditEntry, claims, policy]);
+
+  const approveAllRed = useCallback(() => {
+    let approvals = 0;
+    const updated = queueRef.current.map(task => {
+      if (task.status !== "Waiting Approval" || task.riskTier !== "RED") return task;
+      approvals += 1;
+      addAuditEntry(task, "Human Approved RED", "Approved for autonomous execution.");
+      return { ...task, status: "Queued", approvedRed: true, reason: "Human approved RED task for autopilot." };
+    });
+    if (approvals > 0) {
+      setActionQueue(updated);
+      setHumanInterventionCount(prev => prev + approvals);
+    }
+  }, [addAuditEntry]);
+
+  const retryFailedTasks = useCallback(() => {
+    let retries = 0;
+    const updated = queueRef.current.map(task => {
+      if (task.status !== "Failed") return task;
+      retries += 1;
+      addAuditEntry(task, "Retry Requested", "Task reset to queue after deterministic failure.");
+      return { ...task, status: "Queued", reason: "Retry requested by operator." };
+    });
+    if (retries > 0) {
+      setActionQueue(updated);
+      setHumanInterventionCount(prev => prev + retries);
+    }
+  }, [addAuditEntry]);
+
   const PIE_COLORS = ["#3b82f6", "#22c55e", "#f59e0b", "#ef4444", "#8b5cf6", "#06b6d4", "#ec4899"];
   const AGING_COLORS = { "0-30": "#22c55e", "31-60": "#3b82f6", "61-90": "#f59e0b", "91-120": "#f97316", "120+": "#ef4444" };
 
@@ -400,6 +694,7 @@ export default function SoloBillingApp() {
     { id: "denials", icon: "⚠️", label: "Denials" },
     { id: "codes", icon: "🔢", label: "Code Lookup" },
     { id: "alerts", icon: "🔔", label: "Alerts" },
+    { id: "autopilotV2", icon: "🤖", label: "🤖 Agent Autopilot (V2)" },
   ];
 
   const urgentAlerts = alerts.filter(a => a.type === "warning" || a.type === "error").length;
@@ -731,6 +1026,105 @@ export default function SoloBillingApp() {
                 })}
               </div>
             )}
+          </div>
+        )}
+
+        {/* ── AGENT AUTOPILOT V2 ─────────────────────────────────────── */}
+        {activeNav === "autopilotV2" && (
+          <div>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20, gap: 12, flexWrap: "wrap" }}>
+              <div>
+                <h1 style={{ margin: 0, fontSize: 24, fontWeight: 800 }}>🤖 Agent Autopilot (V2)</h1>
+                <p style={{ margin: "4px 0 0", color: "#64748b", fontSize: 13 }}>Autonomous, deterministic full-cycle execution with policy-governed risk controls.</p>
+              </div>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <Button variant="success" onClick={runAutopilot} disabled={autopilotRunning && !autopilotPaused}>Run Autopilot</Button>
+                <Button variant="outline" onClick={() => setAutopilotPaused(v => !v)} disabled={!autopilotRunning}>{autopilotPaused ? "Resume Autopilot" : "Pause Autopilot"}</Button>
+                <Button variant="warning" onClick={approveAllRed}>Approve all RED tasks</Button>
+                <Button variant="ghost" onClick={retryFailedTasks}>Retry failed tasks</Button>
+              </div>
+            </div>
+
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 16, marginBottom: 20 }}>
+              <MetricCard icon="✅" label="Auto-resolved claims" value={autopilotKpis.autoResolvedClaims} color="#22c55e" />
+              <MetricCard icon="🧑‍⚕️" label="Human interventions" value={humanInterventionCount} color="#f59e0b" />
+              <MetricCard icon="🛡️" label="Estimated leakage prevented" value={formatCurrency(autopilotKpis.estimatedLeakagePrevented)} color="#3b82f6" />
+              <MetricCard icon="⏱️" label="Cycle time saved (hours)" value={autopilotKpis.cycleTimeSavedHours.toFixed(1)} color="#8b5cf6" />
+            </div>
+
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginBottom: 20 }}>
+              <Card>
+                <h3 style={{ margin: "0 0 12px", fontSize: 15, fontWeight: 700 }}>Policy Engine</h3>
+                <p style={{ margin: "0 0 14px", fontSize: 12, color: "#64748b" }}>
+                  `GREEN` auto-executes, `YELLOW` notifies then continues, `RED` pauses for approval.
+                </p>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+                  <Input label="GREEN max amount" type="number" min="0" value={policy.greenAmountMax} onChange={e => setPolicy(p => ({ ...p, greenAmountMax: Number(e.target.value || 0) }))} />
+                  <Input label="GREEN min confidence" type="number" min="0" max="1" step="0.01" value={policy.greenConfidenceMin} onChange={e => setPolicy(p => ({ ...p, greenConfidenceMin: clamp(Number(e.target.value || 0), 0, 1) }))} />
+                  <Input label="YELLOW max amount" type="number" min="0" value={policy.yellowAmountMax} onChange={e => setPolicy(p => ({ ...p, yellowAmountMax: Number(e.target.value || 0) }))} />
+                  <Input label="YELLOW min confidence" type="number" min="0" max="1" step="0.01" value={policy.yellowConfidenceMin} onChange={e => setPolicy(p => ({ ...p, yellowConfidenceMin: clamp(Number(e.target.value || 0), 0, 1) }))} />
+                </div>
+                <div style={{ marginTop: 12, display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <Badge color={RISK_COLORS.GREEN}>GREEN</Badge>
+                  <Badge color={RISK_COLORS.YELLOW}>YELLOW</Badge>
+                  <Badge color={RISK_COLORS.RED}>RED</Badge>
+                  <Button size="sm" variant="ghost" onClick={() => setActionQueue(prev => prev.map(t => ({ ...t, riskTier: deriveRiskTier(t.amount, t.confidence, policy) })))}>Re-score queue</Button>
+                </div>
+              </Card>
+
+              <Card>
+                <h3 style={{ margin: "0 0 12px", fontSize: 15, fontWeight: 700 }}>Cycle Stages</h3>
+                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  {AUTOPILOT_STAGES.map((stage, i) => (
+                    <div key={stage} style={{ display: "flex", alignItems: "center", gap: 10, fontSize: 13 }}>
+                      <span style={{ width: 22, height: 22, borderRadius: 999, background: "#dbeafe", color: "#1d4ed8", display: "inline-flex", alignItems: "center", justifyContent: "center", fontWeight: 700 }}>{i + 1}</span>
+                      <span>{stage}</span>
+                    </div>
+                  ))}
+                </div>
+              </Card>
+            </div>
+
+            <Card style={{ marginBottom: 16 }}>
+              <h3 style={{ margin: "0 0 12px", fontSize: 15, fontWeight: 700 }}>Action Queue</h3>
+              <Table
+                columns={[
+                  { key: "id", label: "Task ID", render: v => <span style={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 12 }}>{v}</span> },
+                  { key: "patient", label: "Patient" },
+                  { key: "payer", label: "Payer" },
+                  { key: "amount", label: "Amount", render: v => formatCurrency(v) },
+                  { key: "stage", label: "Stage" },
+                  { key: "confidence", label: "Confidence", render: v => `${(v * 100).toFixed(0)}%` },
+                  { key: "riskTier", label: "Risk", render: v => <Badge color={RISK_COLORS[v] || "#64748b"}>{v}</Badge> },
+                  { key: "status", label: "Status", render: v => <Badge color={TASK_STATUS_COLORS[v] || "#64748b"}>{v}</Badge> },
+                  { key: "reason", label: "Reason" },
+                  { key: "createdAt", label: "Created", render: v => formatDate(v), nowrap: true },
+                ]}
+                data={[...actionQueue].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))}
+              />
+            </Card>
+
+            <Card>
+              <h3 style={{ margin: "0 0 12px", fontSize: 15, fontWeight: 700 }}>Audit Log</h3>
+              {auditLog.length === 0 ? (
+                <div style={{ fontSize: 13, color: "#94a3b8", padding: "12px 0" }}>No agent actions recorded yet.</div>
+              ) : (
+                <div style={{ display: "flex", flexDirection: "column", gap: 8, maxHeight: 280, overflowY: "auto", paddingRight: 4 }}>
+                  {auditLog.map(log => (
+                    <div key={log.id} style={{ border: "1px solid #e2e8f0", borderRadius: 10, padding: 10, background: "#f8fafc" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 12 }}>
+                        <strong style={{ color: "#0f172a" }}>{log.decision}</strong>
+                        <span style={{ color: "#64748b" }}>{new Date(log.timestamp).toLocaleString("en-US")}</span>
+                      </div>
+                      <div style={{ fontSize: 12, color: "#334155", marginTop: 4 }}>
+                        {log.patient} · {log.stage} · Task {log.taskId}
+                      </div>
+                      <div style={{ fontSize: 12, color: "#475569", marginTop: 4 }}>{log.rationale}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Card>
           </div>
         )}
       </main>
